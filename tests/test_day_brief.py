@@ -112,6 +112,73 @@ def test_brief_filters_calendar_to_local_today():
 
 
 @pytest.mark.parametrize(
+    "start,end,visible,free",
+    [
+        ("2026-10-13T00:00-04:00", "2026-10-13T17:00-04:00", True, []),
+        ("2026-10-12T23:59-04:00", "2026-10-13T17:00-04:00", True, []),
+        ("2026-10-13T00:00-04:00", "2026-10-14T00:00-04:00", True, []),
+        ("2026-10-12T00:00-04:00", "2026-10-15T00:00-04:00", True, []),
+        ("2026-10-13T03:59+00:00", "2026-10-13T14:00+00:00", True, [("10:15", "17:00")]),
+        ("2026-10-13T15:00-04:00", "2026-10-14T10:00-04:00", True, [("08:30", "15:00")]),
+        ("2026-10-12T23:59-04:00", "2026-10-13T08:30-04:00", True, [("08:30", "17:00")]),
+        ("2026-10-13T17:00-04:00", "2026-10-14T00:00-04:00", True, [("08:30", "17:00")]),
+        ("2026-10-13T02:00+00:00", "2026-10-13T04:00+00:00", False, [("08:30", "17:00")]),
+        ("2026-10-14T04:00+00:00", "2026-10-14T05:00+00:00", False, [("08:30", "17:00")]),
+        ("2026-10-13T12:00-04:00", "2026-10-13T12:00-04:00", False, [("08:30", "17:00")]),
+    ],
+)
+def test_calendar_overlap_uses_supplied_interval(
+    monkeypatch, frozen_clock, start, end, visible, free
+):
+    now = FROZEN_NOW.replace(hour=8)
+    monkeypatch.setattr(__name__ + ".FROZEN_NOW", now)
+    original_start = datetime.fromisoformat(start)
+    original_end = datetime.fromisoformat(end)
+    event = CalendarItem(title="Busy", start_at=original_start, end_at=original_end)
+
+    brief = build_brief(
+        timezone_name=now.tzinfo.key, calendar=[event], inbox=[], tasks=[],
+        errors=[], include_timeblocks=True,
+    )
+    direct = suggest_timeblocks(now, [event], [], [])
+
+    assert [item.title for item in brief.calendar] == (["Busy"] if visible else [])
+    if visible:
+        retained = brief.calendar[0]
+        assert retained.start_at.isoformat() == original_start.astimezone(now.tzinfo).isoformat()
+        assert retained.end_at.isoformat() == original_end.astimezone(now.tzinfo).isoformat()
+
+    def local_time(value):
+        return datetime.combine(now.date(), time.fromisoformat(value), tzinfo=now.tzinfo)
+
+    expected = [(local_time(begin), local_time(finish)) for begin, finish in free]
+    for blocks in (brief.timeblocks, direct):
+        # A dropped event must not disappear from the conflict check.
+        for block in blocks:
+            assert max(block.start_at, original_start) >= min(block.end_at, original_end)
+        assert [(block.start_at, block.end_at) for block in blocks] == expected
+
+
+@pytest.mark.parametrize(
+    "day,start,visible",
+    [
+        ("2026-03-08", "2026-03-09T00:00-04:00", False),
+        ("2026-11-01", "2026-11-01T23:30-05:00", True),
+    ],
+)
+def test_day_ends_at_next_local_midnight_across_dst(monkeypatch, frozen_clock, day, start, visible):
+    now = datetime.fromisoformat(day).replace(hour=12, tzinfo=FROZEN_NOW.tzinfo)
+    monkeypatch.setattr(__name__ + ".FROZEN_NOW", now)
+    begin = datetime.fromisoformat(start)
+    event = CalendarItem(title="Late", start_at=begin, end_at=begin + timedelta(hours=1))
+    brief = build_brief(
+        timezone_name=now.tzinfo.key, calendar=[event], inbox=[], tasks=[],
+        errors=[], include_timeblocks=False,
+    )
+    assert bool(brief.calendar) is visible
+
+
+@pytest.mark.parametrize(
     "source_start",
     ["2026-10-13T18:00:00+00:00", "2026-10-14T08:00:00+14:00"],
 )

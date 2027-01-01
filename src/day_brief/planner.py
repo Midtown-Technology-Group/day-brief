@@ -6,6 +6,13 @@ from zoneinfo import ZoneInfo
 from .models import CalendarItem, DayBrief, InboxItem, TaskItem, TimeBlock
 
 
+def _overlaps(item: CalendarItem, start_utc: datetime, end_utc: datetime) -> bool:
+    """The event and the half-open window must share positive elapsed time."""
+    start = max(item.start_at.astimezone(timezone.utc), start_utc)
+    end = min(item.end_at.astimezone(timezone.utc), end_utc)
+    return start < end
+
+
 def build_brief(
     *,
     timezone_name: str,
@@ -17,6 +24,9 @@ def build_brief(
 ) -> DayBrief:
     tz = ZoneInfo(timezone_name)
     now = datetime.now(tz)
+    midnight = datetime.combine(now.date(), time.min, tzinfo=tz)
+    day_start = midnight.astimezone(timezone.utc)
+    day_end = (midnight + timedelta(days=1)).astimezone(timezone.utc)
     calendar = sorted(
         [
             item.model_copy(
@@ -26,7 +36,7 @@ def build_brief(
                 }
             )
             for item in calendar
-            if item.start_at.astimezone(tz).date() == now.date()
+            if _overlaps(item, day_start, day_end)
         ],
         key=lambda item: item.start_at.timestamp(),
     )
@@ -81,9 +91,7 @@ def suggest_timeblocks(
     fixed = [
         item
         for item in sorted(calendar, key=lambda event: event.start_at.timestamp())
-        if item.end_at.astimezone(timezone.utc) > cursor
-        and item.start_at.astimezone(timezone.utc) < day_end
-        and item.start_at.astimezone(now.tzinfo).date() == now.date()
+        if _overlaps(item, cursor, day_end)
     ]
     for event in fixed:
         event_start = event.start_at.astimezone(timezone.utc)
