@@ -1,3 +1,5 @@
+import json
+import subprocess
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -9,6 +11,7 @@ from day_brief.cli import app
 from day_brief.models import CalendarItem, InboxItem, TaskItem
 from day_brief.planner import _blocks_for_gap, build_brief, suggest_timeblocks
 from day_brief.render import render_markdown
+from day_brief.sources import SourceCollector
 
 FROZEN_NOW = datetime(2026, 10, 13, 12, 0, tzinfo=ZoneInfo("America/Indiana/Indianapolis"))
 
@@ -82,6 +85,120 @@ def test_cli_keeps_brief_subcommand(monkeypatch, frozen_clock):
 
     assert result.exit_code == 0
     assert "Here's Your Day" in result.stdout
+
+
+MEETING = {
+    "subject": "Paper airplane lab",
+    "start_at": "2026-10-13T18:00:00Z",
+    "end_at": "2026-10-13T19:00:00Z",
+}
+
+
+@pytest.fixture
+def run_brief(monkeypatch, frozen_clock):
+    # Exercise the real collector and both CLI formats without running any local tools.
+    for source in ("CALENDAR", "MAIL", "TODO"):
+        monkeypatch.setenv(f"DAY_BRIEF_{source}", __file__)
+
+    def run(agenda, *, returncode=0, inbox="[]", tasks="[]", timeblocks=True):
+        def child(command, **kwargs):
+            tool = command[3]
+            stdout = {"agenda": agenda, "inbox": inbox, "list": tasks}[tool]
+            code = returncode if tool == "agenda" else 0
+            stderr = "child diagnostic" if code else ""
+            return subprocess.CompletedProcess(command, code, stdout, stderr)
+
+        monkeypatch.setattr("day_brief.sources.subprocess.run", child)
+        args = ["brief", "--timezone", FROZEN_NOW.tzinfo.key]
+        if timeblocks:
+            args.append("--timeblocks")
+        runner = CliRunner()
+        report = runner.invoke(app, [*args, "--output", "json"])
+        markdown = runner.invoke(app, [*args, "--output", "markdown"])
+        assert report.exit_code == markdown.exit_code == 0
+        return json.loads(report.stdout), markdown.stdout
+
+    return run
+
+
+def test_complete_calendar_still_allows_real_gaps(run_brief):
+    report, markdown = run_brief(json.dumps([MEETING]))
+    assert report["source_errors"] == []
+    assert "2:00 PM - 3:00 PM: Paper airplane lab" in markdown
+    assert [(b["start_at"][11:16], b["end_at"][11:16]) for b in report["timeblocks"]] == [
+        ("12:00", "14:00"),
+        ("15:15", "17:00"),
+    ]
+
+
+def test_explicit_empty_calendar_allows_planning(run_brief):
+    report, markdown = run_brief("[]")
+    assert report["source_errors"] == []
+    assert "No calendar items found." in markdown
+    assert "12:00 PM - 5:00 PM: Focused work" in markdown
+
+
+@pytest.mark.parametrize(
+    "agenda,code",
+    [("", 0), ("  ", 0), ("{", 0), ("{}", 0), ("[null]", 0), ("[]", 1)],
+)
+def test_unavailable_calendar_never_advertises_free_time(run_brief, agenda, code):
+    report, markdown = run_brief(agenda, returncode=code)
+    assert report["calendar"] == report["timeblocks"] == []
+    assert [error["source"] for error in report["source_errors"]] == ["calendar"]
+    assert "Needs Evidence" in markdown and "Calendar unavailable" in markdown
+    assert "No calendar items found" not in markdown
+    assert "Suggested Timeblocks" not in markdown
+    assert "child diagnostic" not in str(report) + markdown
+
+
+@pytest.mark.parametrize("timeblocks", [True, False])
+def test_partial_calendar_keeps_good_rows_and_other_sources(run_brief, timeblocks):
+    earlier = dict(
+        MEETING, subject="Kite lab", start_at="2026-10-13T16:00Z", end_at="2026-10-13T17:00Z"
+    )
+    rows = [None, MEETING, dict(MEETING, start_at="invalid timestamp"), {}, earlier]
+    report, markdown = run_brief(
+        json.dumps(rows),
+        inbox='[{"subject":"Design notes"}]',
+        tasks='[{"subject":"Fold wings"}]',
+        timeblocks=timeblocks,
+    )
+    assert [event["title"] for event in report["calendar"]] == ["Kite lab", "Paper airplane lab"]
+    assert [error["source"] for error in report["source_errors"]] == ["calendar"]
+    assert "3 of 5" in report["source_errors"][0]["message"]
+    assert "invalid timestamp" not in str(report) + markdown
+    assert "Calendar incomplete" in markdown
+    assert "Kite lab" in markdown and "Paper airplane lab" in markdown
+    assert "Design notes" in markdown and "Fold wings" in markdown
+    assert report["timeblocks"] == [] and "Suggested Timeblocks" not in markdown
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"start_at": "bogus"},
+        {"start_at": "2026-10-13T14:00"},
+        {"start_at": "2026-10-13T20:00Z"},
+        {"start_at": "0001-01-01T01:00+10:00"},
+        {"start_at": "0001-01-01T00:00Z"},
+        {"end_at": "9999-12-31T23:59:59Z"},
+    ],
+)
+def test_unusable_interval_cannot_silently_free_time(run_brief, invalid):
+    report, _ = run_brief(json.dumps([MEETING, MEETING | invalid]))
+    assert [event["title"] for event in report["calendar"]] == [MEETING["subject"]]
+    assert report["source_errors"][0]["source"] == "calendar"
+    assert report["timeblocks"] == []
+    # A list-only caller has no way to see source_errors.
+    with pytest.raises(ValueError, match="1 of 2"):
+        SourceCollector().calendar(1)
+
+
+def test_unrelated_errors_do_not_disable_calendar_planning(run_brief):
+    report, markdown = run_brief("[]", inbox="{", tasks="{}")
+    assert [error["source"] for error in report["source_errors"]] == ["inbox", "tasks"]
+    assert "12:00 PM - 5:00 PM: Focused work" in markdown
 
 
 def test_brief_filters_calendar_to_local_today():

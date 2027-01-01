@@ -49,3 +49,8 @@ class DayBrief(BaseModel):
     source_errors: list[BriefSourceError] = Field(default_factory=list)
     priorities: list[str] = Field(default_factory=list)
     timeblocks: list[TimeBlock] = Field(default_factory=list)
+
+    @property
+    def calendar_complete(self) -> bool:
+        """A failed or partial agenda cannot establish free time, even with usable events."""
+        return not any(error.source == "calendar" for error in self.source_errors)

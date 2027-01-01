@@ -25,13 +25,13 @@ def render_markdown(brief: DayBrief) -> str:
             lines.append(f"- {error.source}: {error.message.splitlines()[0]}")
         lines.append("")
     lines.append("## Fixed Schedule")
-    if brief.calendar:
-        for item in brief.calendar:
-            lines.append(
-                f"- {_time(item.start_at)} - {_time(item.end_at)}: {item.title}"
-            )
-    else:
+    if not brief.calendar_complete:
+        status = "incomplete" if brief.calendar else "unavailable"
+        lines.append(f"- Calendar {status}. Verify availability before scheduling.")
+    elif not brief.calendar:
         lines.append("- No calendar items found.")
+    for item in brief.calendar:
+        lines.append(f"- {_time(item.start_at)} - {_time(item.end_at)}: {item.title}")
     lines.append("")
     lines.append("## Watchlist")
     if brief.priorities:
