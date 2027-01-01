@@ -40,18 +40,18 @@ def build_brief(
         ],
         key=lambda item: item.start_at.timestamp(),
     )
-    priorities = suggest_priorities(calendar, inbox, tasks)
-    timeblocks = suggest_timeblocks(now, calendar, inbox, tasks) if include_timeblocks else []
-    return DayBrief(
+    brief = DayBrief(
         timezone=timezone_name,
         generated_at=now,
         calendar=calendar,
         inbox=inbox,
         tasks=tasks,
         source_errors=errors,
-        priorities=priorities,
-        timeblocks=timeblocks,
+        priorities=suggest_priorities(calendar, inbox, tasks),
     )
+    if include_timeblocks and brief.calendar_complete:
+        brief.timeblocks = suggest_timeblocks(now, calendar, inbox, tasks)
+    return brief
 
 
 def suggest_priorities(
